@@ -1,0 +1,17 @@
+{
+  "extName": {
+    "message": "BrowserNexus 智能填单助手"
+  },
+  "extDescription": {
+    "message": "根据你提供的材料填写当前表单，供你核对。"
+  },
+  "actionTitle": {
+    "message": "打开 BrowserNexus"
+  },
+  "commandOpenPanel": {
+    "message": "打开 BrowserNexus 侧栏"
+  },
+  "menuAskAboutSelection": {
+    "message": "向 BrowserNexus 询问这段内容"
+  }
+}

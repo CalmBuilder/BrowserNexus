@@ -1,0 +1,17 @@
+{
+  "extName": {
+    "message": "BrowserNexus Form Assistant"
+  },
+  "extDescription": {
+    "message": "Fill the current form with the information you provide, then review the entries."
+  },
+  "actionTitle": {
+    "message": "Open BrowserNexus"
+  },
+  "commandOpenPanel": {
+    "message": "Open the BrowserNexus side panel"
+  },
+  "menuAskAboutSelection": {
+    "message": "Ask BrowserNexus about this"
+  }
+}
