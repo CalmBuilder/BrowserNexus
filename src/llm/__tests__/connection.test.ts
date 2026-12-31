@@ -240,7 +240,13 @@ describe('the probes', () => {
     const hasImage = (b: Record<string, unknown>) => JSON.stringify(b.messages).includes('image_url');
     const refusing = probe(b => (hasImage(b) ? refuse('This model does not support image input') : plain()));
     expect((await testConnection(spec, { fetch: refusing.fetch }, { image: true })).tested).toEqual({ vision: false });
-    expect(refusing.bodies.some(hasImage)).toBe(true);
+    const encoded = JSON.stringify(refusing.bodies.find(hasImage)).match(/data:image\/png;base64,([^"]+)/)?.[1];
+    const png = Buffer.from(encoded ?? '', 'base64');
+    expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([64, 64]);
+    const tooSmall = probe(b =>
+      hasImage(b) ? refuse('The image length and width do not meet the model restrictions.') : plain(),
+    );
+    expect((await testConnection(spec, { fetch: tooSmall.fetch }, { image: true })).tested?.vision).toBeUndefined();
     const taking = probe(() => plain());
     expect((await testConnection(spec, { fetch: taking.fetch }, { image: true })).tested).toEqual({ vision: true });
   });

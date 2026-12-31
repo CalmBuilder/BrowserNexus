@@ -3,7 +3,15 @@
 // API said (`fromApi`), the catalogue's row (src/llm/catalogue.ts), then the endpoint's defaults. The output limit has
 // no row: it is the fixed limit unless a source above states less. A local server's loaded window is then the window;
 // a number it would load only lowers it.
-import { defaults, findRow, isCloudEndpoint, MIN_OUTPUT_LIMIT, OUTPUT_LIMIT, sendRule } from './catalogue';
+import {
+  defaults,
+  findRow,
+  isCloudEndpoint,
+  isTokenPlanQwenVision,
+  MIN_OUTPUT_LIMIT,
+  OUTPUT_LIMIT,
+  sendRule,
+} from './catalogue';
 import type { ReasoningEffort, ReasoningSupport, WireEffort } from './catalogue';
 import type { ProviderKind } from './providers';
 
@@ -69,6 +77,7 @@ function reasoningFacts(input: ProfileInput) {
   const cloud = isCloudEndpoint(input.kind, input.baseUrl);
   const row = findRow(input.kind, input.modelName, undefined, cloud);
   const { tested, fromApi, overrides } = input;
+  const knownVision = isTokenPlanQwenVision(input);
   // A row states both facts; a family row only that the model reasons.
   const rowReasons = row?.reasoning === undefined ? undefined : row.reasoning !== 'none';
   const rowNone =
@@ -80,7 +89,9 @@ function reasoningFacts(input: ProfileInput) {
     row,
     reasons: tested?.reasons ?? fromApi?.reasons ?? rowReasons,
     acceptsNone: tested?.acceptsNone ?? fromApi?.acceptsNone ?? rowNone,
+    knownVision,
     visionStated:
+      knownVision ||
       overrides?.vision !== undefined ||
       tested?.vision !== undefined ||
       fromApi?.vision !== undefined ||
@@ -89,13 +100,13 @@ function reasoningFacts(input: ProfileInput) {
 }
 
 export function resolveProfile(input: ProfileInput): ModelProfile {
-  const { cloud, row, reasons, acceptsNone } = reasoningFacts(input);
+  const { cloud, row, reasons, acceptsNone, knownVision } = reasoningFacts(input);
   const base = row ?? (cloud ? defaults.cloud : defaults.local);
   const { tested, fromApi, overrides } = input;
   const profile: ModelProfile = {
     contextWindow: overrides?.contextWindow || tested?.contextWindow || fromApi?.contextWindow || base.contextWindow,
     maxOutput: overrides?.maxOutput || tested?.maxOutput || fromApi?.maxOutput || OUTPUT_LIMIT,
-    vision: overrides?.vision ?? tested?.vision ?? fromApi?.vision ?? base.vision,
+    vision: overrides?.vision ?? (knownVision ? true : (tested?.vision ?? fromApi?.vision ?? base.vision)),
   };
   const reasoning = capabilityFrom(reasons, acceptsNone);
   if (reasoning) profile.reasoning = reasoning;
@@ -124,12 +135,21 @@ export function probeAsk(input: ProfileInput): {
   noneWire?: WireEffort;
   image: boolean;
 } {
-  const { row, reasons, acceptsNone, visionStated } = reasoningFacts(input);
+  const { row, reasons, acceptsNone, visionStated, knownVision, cloud } = reasoningFacts(input);
+  // A previous 8x8 probe may have failed on dimensions alone. A fresh connection test can correct that
+  // without sending a user's files or overriding an explicit choice.
+  const retryVision =
+    input.kind === 'openai-compatible' &&
+    cloud &&
+    !knownVision &&
+    input.overrides?.vision === undefined &&
+    input.tested?.vision === false &&
+    input.fromApi?.vision !== false;
   return {
     ...(reasons !== undefined ? { reasons } : {}),
     none: reasons !== false && acceptsNone === undefined,
     ...(row?.wire?.none ? { noneWire: row.wire.none } : {}),
-    image: !visionStated,
+    image: !visionStated || retryVision,
   };
 }
 

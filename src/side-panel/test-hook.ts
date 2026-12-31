@@ -58,7 +58,20 @@ export function installTestHook(tabId: number, target: 'panel' | 'options' = 'pa
           const body = f.base64 ? Uint8Array.from(atob(f.base64), c => c.charCodeAt(0)) : (f.text ?? '');
           transfer.items.add(new File([body], f.name, { type: f.type }));
         }
+        if (input && message.earlyDraft) {
+          const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+          setter.call(input, message.earlyDraft);
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        }
         input?.dispatchEvent(new DragEvent('drop', { dataTransfer: transfer, bubbles: true, cancelable: true }));
+        if (input && message.earlyDraft) {
+          // Enter on the first event loop tick, while the images are still being decoded.
+          setTimeout(() => {
+            input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+            sendResponse({ ok: true });
+          }, 0);
+          return true;
+        }
         return sendResponse({ ok: !!input });
       }
       case 'toggle': {

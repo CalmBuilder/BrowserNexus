@@ -65,7 +65,7 @@ const NOT_ACTIONABLE_WHEN_FOCUSABLE = new Set([
 ]);
 
 /** Roles whose value is printed, and whose children (the value's text) are not. */
-const VALUE_ROLES = new Set(['textbox', 'searchbox', 'spinbutton', 'slider', 'combobox']);
+const VALUE_ROLES = new Set(['Date', 'textbox', 'searchbox', 'spinbutton', 'slider', 'combobox']);
 
 /** Structural roles that are printed only when they carry a name. */
 const TRANSPARENT_UNLESS_NAMED = new Set([
@@ -212,7 +212,7 @@ function isActionable(node: AXNode, raw: string, name: string): boolean {
 export const MAX_TREE_DEPTH = 256;
 
 /** Field roles whose value can be a credential; their attributes decide masking (capture.ts looks them up). */
-const MASKABLE_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton']);
+const MASKABLE_ROLES = new Set(['Date', 'textbox', 'searchbox', 'combobox', 'spinbutton']);
 /** Options, whose labels can be secrets in a sensitive select; a listbox's attributes are looked up too. */
 const OPTION_ROLES = new Set(['option', 'MenuListOption']);
 const SELECT_ROLES = new Set(['listbox', 'combobox']);

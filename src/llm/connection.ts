@@ -48,9 +48,9 @@ export interface ProbeAsk {
 export const CUT_SHORT =
   'The reply was cut short before the model called the test tool; nothing was changed. Test again.';
 
-/** An 8 by 8 pixel red square, for the image probe. */
+/** A 64 by 64 red square. Some vision gateways reject the former 8 by 8 probe for its dimensions. */
 const PROBE_IMAGE =
-  'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR4nGO4YGCAFTEMLQkA2ntMAeuWKpoAAAAASUVORK5CYII=';
+  'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAb0lEQVR4nO3PAQkAAAyEwO9feoshgnABdLep8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3IPanc8OLDQitxAAAAAElFTkSuQmCC';
 
 const PROBE_TOOL = {
   report_status: {

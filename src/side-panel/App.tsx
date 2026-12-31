@@ -12,7 +12,7 @@ import { applyTheme } from '@src/ui/theme';
 import { PanelClient, panelTabId } from './client';
 import { Composer, pickModel, sameModel } from './Composer';
 import type { LauncherItem, ModelChoice, PendingFile } from './Composer';
-import { attachmentKind, MAX_FILE, MAX_FILES } from '@src/store/attachments';
+import { attachmentKind, attachmentMime, validPng, MAX_FILE, MAX_FILES } from '@src/store/attachments';
 import { voiceLanguage, voiceSetup } from '@src/ui/voice';
 import { transcribeAudio } from '@src/llm/transcribe';
 import { newId, putBlob } from '@src/store/conversations';
@@ -95,6 +95,7 @@ export function App() {
   /** Text to put back into the composer: queued messages returned on Stop, or one taken back to edit. */
   const [draft, setDraft] = useState('');
   /** Files attached to the next message, already in the blob store. */
+  const [loadingFiles, setLoadingFiles] = useState(0);
   const [files, setFiles] = useState<PendingFile[]>([]);
   const [attachError, setAttachError] = useState<string | null>(null);
   // Selections arrive from the context menu as quote chips for the next message.
@@ -139,7 +140,12 @@ export function App() {
         setAttachError(t('composer.attachTooLarge', { name: file.name }));
         continue;
       }
-      const ref = { id: newId(), name: file.name || 'pasted-image.png', mimeType: file.type, size: file.size };
+      const mimeType = attachmentMime(file.name, file.type);
+      if (mimeType === 'image/png' && !(await validPng(file))) {
+        setAttachError(t('composer.invalidPng', { name: file.name }));
+        continue;
+      }
+      const ref = { id: newId(), name: file.name || 'pasted-image.png', mimeType, size: file.size };
       try {
         await putBlob({ ...ref, conversationId: '', data: file, createdAt: new Date().toISOString() });
       } catch {
@@ -298,7 +304,7 @@ export function App() {
     text: string,
     extra: { mode?: PermissionMode; model?: ModelRef; startUrl?: string; shortcut?: true } = {},
   ): void => {
-    if (!client) return;
+    if (!client || loadingFiles > 0) return;
     // `/compact` compacts the conversation now, or at the next turn boundary of a run.
     if (text.trim() === '/compact') {
       if (state.conversationId) client.send({ type: 'compact', conversationId: state.conversationId });
@@ -327,6 +333,9 @@ export function App() {
       tabId: client.tabId,
       conversationId: state.conversationId,
       text,
+      ...(/^(确认填写|確認填寫|confirm fill)[。.!！]?$/i.test(text.trim()) && state.fillPreviewId
+        ? { confirmPlanId: state.fillPreviewId }
+        : {}),
       attachments: files.map(f => f.ref),
       context: [
         ...pendingTabs.map(p => ({ kind: 'tab' as const, tabId: p.tabId })),
@@ -382,6 +391,7 @@ export function App() {
     state.tabs.length === 1 &&
     state.tabs[0].tabId === client.tabId &&
     model &&
+    !loadingFiles &&
     !held &&
     !files.length &&
     !quotes.length &&
@@ -561,7 +571,11 @@ export function App() {
         notice={
           <>
             {whatsNew ? <WhatsNewCard release={whatsNew} /> : null}
-            {attachError ? (
+            {loadingFiles ? (
+              <p role="status" className="text-xs text-nb-muted">
+                {t('composer.readingFiles')}
+              </p>
+            ) : attachError ? (
               <p className="text-xs text-amber-700 dark:text-amber-300" role="alert">
                 {attachError}
               </p>
@@ -618,7 +632,11 @@ export function App() {
         onRemoveQuote={index => setQuotes(current => current.filter((_, i) => i !== index))}
         transcribe={transcribe}
         onOpenSettings={section => void chrome.tabs.create({ url: chrome.runtime.getURL(`/options.html#${section}`) })}
-        onAttach={list => void attach(list)}
+        loadingFiles={loadingFiles > 0}
+        onAttach={list => {
+          setLoadingFiles(n => n + 1);
+          void attach(list).finally(() => setLoadingFiles(n => n - 1));
+        }}
         onScreenshot={() =>
           client?.send({ type: 'screenshot-tab', tabId: client.tabId, conversationId: state.conversationId })
         }

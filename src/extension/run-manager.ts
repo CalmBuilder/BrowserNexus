@@ -6,7 +6,9 @@ import type { HostPort } from '@src/agent/ports';
 import type { Session, UserStepDetails } from '@src/browser-control';
 import { agentSystemPrompt } from '@src/agent/prompt';
 import { toolsForRun } from '@src/agent/tools';
-import { toDisplay } from '@src/agent/display';
+import { executePlan, expired, PLAN_TTL } from '@src/agent/fill-execution';
+import type { FillPlan } from '@src/agent/fill-plan';
+import { assistantDisplay, toDisplay } from '@src/agent/display';
 import {
   activeBranch,
   appendEntry,
@@ -86,6 +88,7 @@ export class RunManager {
   readonly permissions = new Permissions();
   readonly broker: PromptBroker;
   #runs = new Map<string, ActiveRun>();
+  #plans = new Map<string, { id: string; plan: FillPlan }>();
   #sessions = new Map<string, Session>();
   /** The mode of a conversation with a run, read by the page header each turn (the user may change it). */
   #modes = new Map<string, Conversation['mode']>();
@@ -106,6 +109,10 @@ export class RunManager {
   #returned = new Map<string, QueuedMessage[]>();
 
   constructor() {
+    chrome.tabs.onUpdated.addListener((id, change) => {
+      if (change.status === 'loading' || change.url !== undefined)
+        for (const [key, p] of this.#plans) if (p.plan.page.tabId === id) this.#plans.delete(key);
+    });
     this.scope = new TabScope({
       blocked: () => this.permissions.blockedSites(),
       changed: (conversationId, added, removed) => void this.#scopeChanged(conversationId, added, removed),
@@ -146,6 +153,7 @@ export class RunManager {
 
   /** The scope changed: the panels get the new list, and a session in a run gains or loses the tab. */
   async #scopeChanged(conversationId: string, added: number[], removed: number[]): Promise<void> {
+    this.#plans.delete(conversationId);
     void this.border.tabsChanged(added, removed).catch(() => undefined);
     const session = this.#sessions.get(conversationId);
     if (session) {
@@ -819,6 +827,28 @@ export class RunManager {
       await this.scope.add(conversation.id, command.tabId, 'start', { move: true });
     }
     const conversationId = conversation.id;
+    const pending = this.#plans.get(conversationId);
+    this.#plans.delete(conversationId);
+    let approved: FillPlan | undefined;
+    if (command.confirmPlanId !== undefined || /^(确认填写|確認填寫|confirm fill)[。.!！]?$/i.test(text)) {
+      if (
+        !pending ||
+        pending.id !== command.confirmPlanId ||
+        pending.id !== conversation.leafId ||
+        pending.plan.page.tabId !== command.tabId ||
+        connection.tabId !== command.tabId ||
+        this.#runs.has(conversationId) ||
+        command.attachments.length ||
+        command.context.length ||
+        startUrl ||
+        !/^(确认填写|確認填寫|confirm fill)[。.!！]?$/i.test(text) ||
+        Date.now() - pending.plan.created > PLAN_TTL
+      ) {
+        await this.#notice(conversationId, expired((await settingsStorage.get())?.uiLanguage), 'warn');
+        return;
+      }
+      approved = pending.plan;
+    }
     // Every send writes the live pair it carries; a run started now uses it, a run going on keeps its own (5.2).
     if (command.model) await this.#writeLive(conversationId, { model: command.model, reasoning: command.reasoning });
     // Tabs picked with @ before the first message join now.
@@ -877,6 +907,7 @@ export class RunManager {
       conversationId,
       undefined,
       command.model ? { model: command.model, reasoning: command.reasoning } : undefined,
+      approved,
     );
   }
 
@@ -1254,7 +1285,8 @@ export class RunManager {
    * Starts a run. Its model and effort are the pair given (the message's), or the live pair read now, before anything
    * awaits, so a choice made while the run starts applies to the next run.
    */
-  #launch(conversationId: string, restore?: RunRecord, pair?: LivePair): void {
+  #launch(conversationId: string, restore?: RunRecord, pair?: LivePair, approved?: FillPlan): void {
+    this.#plans.delete(conversationId);
     const starting = pair ? Promise.resolve(pair) : livePair(conversationId);
     starting.catch(() => undefined);
     const controller = new AbortController();
@@ -1281,13 +1313,34 @@ export class RunManager {
       await this.#setStatus(record, 'running');
       let end: LoopEnd | undefined;
       try {
-        const model = await resolveModel(await starting);
         const settings = (await settingsStorage.get()) ?? DEFAULT_SETTINGS;
         this.#modes.set(conversationId, conversation.mode);
         const session = await this.#openSession(conversationId);
         record.tabs = session.tabIds();
+        if (approved) {
+          const writer = new RunWriter(conversationId, runId);
+          const receipt = await executePlan(
+            approved,
+            layerPort(session, this.border),
+            controller.signal,
+            async fields => {
+              await writer.intent(newId(), 'fill_form', { fields, tabId: approved.page.tabId });
+            },
+            settings.uiLanguage,
+          );
+          const entry = await writer.message(
+            { role: 'assistant', parts: [{ type: 'text', text: receipt.text }] },
+            { meta: { localReview: true } },
+          );
+          this.emit(conversationId, { type: 'message_end', entry: assistantDisplay(entry) });
+          record.outcome = receipt.ok ? 'success' : 'partial';
+          await this.#setStatus(record, controller.signal.aborted ? 'stopped' : 'done');
+          return;
+        }
+        const model = await resolveModel(await starting);
         const tools = toolsForRun({ vision: model.profile.vision });
         const loop = new AgentLoop({
+          locale: settings.uiLanguage,
           conversationId,
           runId,
           startedAt: record.startedAt,
@@ -1318,6 +1371,10 @@ export class RunManager {
         loopRef = loop;
         loop.hasSteering = () => (this.#queues.get(conversationId)?.length ?? 0) > 0;
         end = await loop.run();
+        if (loop.pending && end.status === 'done' && !controller.signal.aborted && !loop.hasSteering()) {
+          for (const [key, item] of this.#plans) if (Date.now() - item.plan.created > PLAN_TTL) this.#plans.delete(key);
+          this.#plans.set(conversationId, loop.pending);
+        }
         record.turns += end.turns;
         record.usage = addUsage(record.usage, end.usage);
         record.outcome = end.outcome;

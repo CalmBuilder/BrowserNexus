@@ -7,7 +7,7 @@ import type { JSONSchema7, ModelMessage, ToolSet } from 'ai';
 import type { ChatModel } from './providers';
 import type { WireEffort } from './catalogue';
 import { errorText, getApiCallStatusCode, isRetryable, retryAfterMs, unwrapError } from './errors';
-import { MIN_OUTPUT_LIMIT, OUTPUT_LIMIT_NAMES } from './catalogue';
+import { isTokenPlanQwenVision, MIN_OUTPUT_LIMIT, OUTPUT_LIMIT_NAMES } from './catalogue';
 import { isContextOverflow, statedContextLimit } from './overflow';
 import { withSlot } from './limiter';
 
@@ -164,9 +164,19 @@ export function refusesOutputLimit(status: number | undefined, message: string):
   return (status === 400 || status === 422) && OUTPUT_LIMIT_NAMES.test(message);
 }
 
-/** A 400 that names an image: the model does not take images. */
+/** Only a capability refusal justifies retrying without images and remembering a text-only model. */
 export function refusesImages(status: number | undefined, message: string): boolean {
-  return status === 400 && /image|vision|multimodal/i.test(message);
+  if (status !== 400 || !/image|vision|multimodal|图像|图片|视觉/i.test(message)) return false;
+  // Size, format and decoding errors describe this particular file.
+  if (
+    /dimension|height|width|pixel|resolution|size|format|file type|image type|mime|decod|corrupt|too (?:large|small|many)|尺寸|大小|分辨率|格式|数量|解码/i.test(
+      message,
+    )
+  )
+    return false;
+  return /not (?:currently )?(?:support|accept|allow|enable|capable)|unsupported|doesn't (?:support|accept)|cannot (?:see|process|accept)|only (?:supports? |accepts? )?text|text[- ]only|不支持|不接受/i.test(
+    message,
+  );
 }
 
 /** The note an image is replaced with when the model refused images. */
@@ -334,7 +344,10 @@ async function streamTurnNow(request: TurnRequest): Promise<TurnResult> {
       attempt--;
       continue;
     }
-    const stripped = fallback && refusesImages(status, errorText(failure)) ? withoutImages(messages) : null;
+    const stripped =
+      fallback && !isTokenPlanQwenVision(request.chat.spec) && refusesImages(status, errorText(failure))
+        ? withoutImages(messages)
+        : null;
     if (stripped) {
       messages = stripped;
       imagesDropped = true;

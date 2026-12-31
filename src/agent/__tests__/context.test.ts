@@ -114,6 +114,51 @@ describe('toModelMessages', () => {
     expect(JSON.stringify(toModelMessages(branch, { vision: false }))).not.toContain('"image"');
   });
 
+  it('sends each re-read file once after the tool results, even with more files than the screenshot allowance', () => {
+    const images = Array.from({ length: 6 }, (_, i) => ({
+      type: 'image' as const,
+      mediaType: 'image/png',
+      note: 'Attached file.',
+      attachmentId: 'file' + i,
+      data: 'bytes' + i,
+    }));
+    const calls = images.map(({ attachmentId: id }) => ({
+      type: 'tool-call' as const,
+      toolCallId: id,
+      toolName: 'read_attachment',
+      input: { id },
+    }));
+    const branch = [
+      entry({ type: 'message', message: { role: 'user', parts: [{ type: 'text', text: 'read' }, ...images] } }),
+      entry({ type: 'message', message: { role: 'assistant', parts: calls } }),
+      ...images.map(image =>
+        entry({
+          type: 'message',
+          message: {
+            role: 'tool',
+            parts: [
+              {
+                type: 'tool-result',
+                toolCallId: image.attachmentId,
+                toolName: 'read_attachment',
+                text: 'ok',
+                isError: false,
+              },
+              { ...image },
+            ],
+          },
+        }),
+      ),
+    ];
+    const sent = toModelMessages(branch, { vision: true });
+    expect(sent.map(m => m.role)).toEqual(['user', 'assistant', 'tool', 'user']);
+    expect(JSON.stringify(sent[0])).not.toContain('bytes');
+    const parts = sent[3].content as Array<{ image?: string; text?: string }>;
+    images.forEach((image, i) => expect(parts[i * 2].text).toContain(image.attachmentId));
+    expect(parts.filter(p => p.image).map(p => p.image)).toEqual(images.map(i => i.data));
+    expect(JSON.stringify(toModelMessages(branch, { vision: false }))).not.toContain('bytes');
+  });
+
   it('sends at most MAX_FILES files and screenshots together, the newest, and leaves a stub for an older text file', () => {
     const img = (data: string) => ({ type: 'image' as const, data, mediaType: 'image/png', note: 'An image.' });
     const text = (name: string) => ({

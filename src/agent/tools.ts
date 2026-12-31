@@ -129,9 +129,17 @@ export function toolsForRun(options: {
   );
 }
 
+/** Explicit preview requests, including the three built-in fill shortcuts. Only inspect the user's own text. */
+export function requestsPreviewOnly(text: string): boolean {
+  return /填单|填單|填表|填写|填寫|填入|写入表|寫入表|\b(?:fill|populate|complete) (?:out |in )?(?:the |this |a )?(?:form|fields?)\b|[先只仅僅请請](?:给我|給我|做|看|显示|顯示)?(?:预览|預覽)|等我(?:回复|回覆)?[“「"]?(?:确认|確認)|\bpreview (?:only|first|before writing)\b|\bwait for my (?:separate )?(?:[“"]?confirm fill|confirmation)\b/i.test(
+    text,
+  );
+}
+
 /** The kind of a call, for the execution policy. `tabs select` is ordered as a mutation. */
 export function kindOf(tool: string, args: Record<string, unknown>): ToolKind {
-  if (tool === 'done' || tool === 'ask_user') return 'control';
+  if (tool === 'calculate') return 'read';
+  if (tool === 'prepare_fill' || tool === 'done' || tool === 'ask_user') return 'control';
   if (tool === 'wait') return 'wait';
   if (tool === 'save_file') return 'state';
   if (tool === 'read_attachment') return 'read';

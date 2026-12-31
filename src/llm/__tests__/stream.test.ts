@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { APICallError } from 'ai';
 import { ScriptedModel } from '../scripted';
-import { backoffMs, DEFAULT_RETRY, refusesOutputLimit, streamTurn } from '../stream';
+import { backoffMs, DEFAULT_RETRY, refusesImages, refusesOutputLimit, streamTurn } from '../stream';
 import { isContextOverflow } from '../overflow';
 import { requestOutputLimit } from '../profiles';
 import { OUTPUT_LIMIT } from '../catalogue';
@@ -292,5 +292,41 @@ describe('the limit per local server', () => {
     );
     expect(runs.every(r => r.text === 'ok')).toBe(true);
     expect(max).toBe(1);
+  });
+});
+
+describe('image fallback', () => {
+  const tokenPlan = 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1';
+  const other = 'https://example.org/v1';
+  const refusal = 'This model does not support image input';
+  async function run(baseUrl: string, error: string) {
+    const scripted = new ScriptedModel([{ error: apiError(400, error) }, { text: 'retry' }]);
+    const result = await streamTurn({
+      chat: scripted.chat({ baseUrl, modelName: 'qwen4-35b-a3b' }),
+      system: '',
+      messages: [{ role: 'user', content: [{ type: 'file', mediaType: 'image/png', data: 'aGk=' }] }],
+    });
+    return { calls: scripted.calls, result };
+  }
+  it('keeps the original failure for Token Plan and for individual file errors', async () => {
+    for (const [url, message] of [
+      [tokenPlan, refusal],
+      [other, 'Unsupported image file format'],
+      [other, 'Invalid image size: width must be larger'],
+    ]) {
+      const { calls, result } = await run(url, message);
+      expect(calls).toHaveLength(1);
+      expect(result.error?.status).toBe(400);
+      expect(result.imagesDropped).toBeFalsy();
+    }
+  });
+  it('keeps the fallback for a text-only model on other endpoints', async () => {
+    const { calls, result } = await run(other, refusal);
+    expect(calls).toHaveLength(2);
+    expect(result.imagesDropped).toBe(true);
+    expect(JSON.stringify(calls[1].prompt)).not.toContain('image/png');
+    expect(refusesImages(400, '该模型不支持图片输入')).toBe(true);
+    expect(refusesImages(400, '图片格式不支持')).toBe(false);
+    expect(refusesImages(500, refusal)).toBe(false);
   });
 });

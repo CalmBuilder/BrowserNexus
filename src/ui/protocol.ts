@@ -29,6 +29,7 @@ export type PanelCommand =
   | { type: 'subscribe'; tabId: number; conversationId?: string | null; sinceSeq?: number }
   | {
       type: 'send';
+      confirmPlanId?: string;
       tabId: number;
       conversationId: string | null;
       text: string;
@@ -122,6 +123,7 @@ export type DisplayEntry =
     }
   | {
       kind: 'assistant';
+      canConfirm?: boolean;
       id: string;
       text: string;
       at: string;

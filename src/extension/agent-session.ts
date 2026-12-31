@@ -1,6 +1,7 @@
 // A conversation's layer session as the extension makes it: the hand-over policy, the agent's own labels for the
 // boundary, `human` for ask_user, no clock on write cards, 15 minutes for ask_user, and the host's write policy,
 // blocked sites and tab placement passed in.
+import { formView } from '@src/browser-control';
 import type { Controller, Session, SessionConfig, TabsData } from '@src/browser-control';
 import type { LayerPort } from '@src/agent/ports';
 import type { PageBorder } from './border';
@@ -48,6 +49,12 @@ export function layerPort(session: Session, border?: Pick<PageBorder, 'around'>)
       const tabId = screenshotTab(session, args);
       if (tabId === null || dialogOpen(session, tabId)) return run();
       return border.around(tabId, run);
+    },
+    form(tabId) {
+      if (!session.hasTab(tabId)) return;
+      const state = session.controller.tabState(tabId);
+      const last = state.last;
+      return last && last.actionSeq === state.actionSeq ? formView(last.observation) : undefined;
     },
     async tabs() {
       const result = await session.call('tabs', { action: 'list' });

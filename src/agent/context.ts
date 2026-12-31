@@ -67,7 +67,8 @@ function userParts(parts: MessagePart[], sent: { keep: Set<MessagePart>; drop?: 
       const left = p.attached && sent.drop?.has(p);
       out.push({ type: 'text', text: left ? `[file ${p.attached!.label}: content left out]` : p.text });
     } else if (p.type === 'image' && sent.keep.has(p)) {
-      out.push({ type: 'text', text: p.note });
+      // Re-reading one image can change its position among the others. Keep the id next to its bytes.
+      out.push({ type: 'text', text: p.attachmentId ? `Attachment ${p.attachmentId}. ${p.note}` : p.note });
       out.push({ type: 'image', image: p.data, mediaType: p.mediaType });
     }
   }
@@ -122,12 +123,16 @@ export function toModelMessages(branch: Entry[], options: ContextOptions): Model
   const found = entries.flatMap(e =>
     e.message.parts
       .filter(p => isFile(p) && (p.type === 'image' ? options.vision : !elided.has(e.id)))
-      .map(p => ({ p, screenshot: e.message.role === 'tool' })),
+      .map(p => ({ p, screenshot: e.message.role === 'tool' && p.type === 'image' && !p.attachmentId })),
   );
+  // A re-read goes after its tool result. Send each file once, without spending the screenshot allowance.
+  const latest = new Map<string, MessagePart>();
+  for (const { p } of found) if (p.type === 'image' && p.attachmentId) latest.set(p.attachmentId, p);
   const shots = new Set(found.filter(i => i.screenshot).slice(-KEEP_SCREENSHOTS));
   const keep = new Set<MessagePart>(
     found
       .filter(i => !i.screenshot || shots.has(i))
+      .filter(({ p }) => p.type !== 'image' || !p.attachmentId || latest.get(p.attachmentId) === p)
       .slice(-MAX_FILES)
       .map(i => i.p),
   );
@@ -151,6 +156,7 @@ export function toModelMessages(branch: Entry[], options: ContextOptions): Model
   };
   for (const e of entries) {
     const m = e.message;
+    if (e.meta?.localReview) continue;
     if (m.role !== 'tool') flushImages();
     if (m.role === 'user') {
       const content = userParts(m.parts, { keep, drop });

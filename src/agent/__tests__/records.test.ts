@@ -13,6 +13,10 @@ afterEach(async () => {
 });
 
 describe('run records', () => {
+  it('preserves the label used by stored BrowserNexus conversations', () => {
+    expect(note('restarted')).toBe('[BrowserNexus note: restarted]');
+  });
+
   it('writes every entry type in order, the intent before the result', async () => {
     const c = await createConversation({ mode: 'ask' });
     const w = new RunWriter(c.id, 'r1');

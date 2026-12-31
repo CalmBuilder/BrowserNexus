@@ -56,6 +56,8 @@ export interface Attached {
   label: string;
 }
 
+export type MessageImage = Omit<Extract<MessagePart, { type: 'image' }>, 'type'>;
+
 export type MessagePart =
   | { type: 'text'; text: string; attached?: Attached }
   /** `note` is the fixed line sent before the image. */
@@ -64,6 +66,8 @@ export type MessagePart =
       data: string;
       mediaType: string;
       note: string;
+      /** The same file may be inlined and later read again by id. */
+      attachmentId?: string;
       /** A small JPEG data URL, for the panel only; never sent to the model. */
       thumb?: string;
     }
@@ -98,6 +102,8 @@ export interface StoredMessage {
 
 /** What the panel's message info shows. */
 export interface MessageMeta {
+  /** A local review or receipt. Never feed it back as instructions. */
+  localReview?: boolean;
   model?: ModelRef;
   /** What the SDK's reasoning option was given for the request, after the row's map; absent when nothing was sent. */
   reasoning?: WireEffort;

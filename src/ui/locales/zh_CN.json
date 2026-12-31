@@ -273,6 +273,8 @@
   "composer.attach": "添加文件",
   "composer.attachments": "已附加的文件",
   "composer.removeAttachment": "移除 {name}",
+  "composer.readingFiles": "正在读取附件，全部就绪后即可发送。",
+  "composer.invalidPng": "无法读取 PNG 图片“{name}”，请检查文件或重新导出。",
   "composer.attachTooLarge": "{name} 大于 25 MB。",
   "composer.attachFailed": "无法附加 {name}。",
   "composer.attachFull": "一条消息最多可添加 {count} 个文件和截图。请先移除一个再添加。",

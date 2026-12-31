@@ -273,6 +273,8 @@
   "composer.attach": "Attach files",
   "composer.attachments": "Attached files",
   "composer.removeAttachment": "Remove {name}",
+  "composer.readingFiles": "Reading attachments… Wait for all files before sending.",
+  "composer.invalidPng": "Could not read {name} as a PNG. Check the file or export it again.",
   "composer.attachTooLarge": "{name} is larger than 25 MB.",
   "composer.attachFailed": "{name} could not be attached.",
   "composer.attachFull": "A message can have up to {count} files and screenshots. Remove one to add another.",

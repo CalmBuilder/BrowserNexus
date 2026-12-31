@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { RefRegistry } from '../refs';
 import type { Capture } from '../perception/capture';
+import { formView } from '../perception/form';
 import { buildObservation } from '../perception/observe';
 import { looksLikeCardNumber } from '../perception/masking';
 
@@ -27,6 +28,23 @@ describe('outline of the form fixture', () => {
     expect(lines).toContain('[e20] button "Save" (disabled)');
     expect(lines).toContain('[e21] tab "Table" (selected)');
     expect(lines).toContain('heading "Observation form" (level 1)');
+  });
+
+  it('reviews only printed unmasked input refs from a complete observation', () => {
+    // The full capture includes two skipped frames. Use only the captured main frame for the positive case.
+    expect(formView(o)).toBeUndefined();
+    const capture = load('form');
+    capture.frames = capture.frames.slice(0, 1);
+    const complete = observe(capture);
+    const form = formView(complete)!;
+    const refs = form.controls.map(c => c.ref);
+    expect(refs).toContain('e3');
+    expect(refs).not.toContain('e20');
+    expect(form.controls.find(c => c.ref === 'e10')?.value).toBe('true');
+    expect(form.controls.some(c => /password|card number|security code|one-time code/i.test(c.name))).toBe(false);
+    expect(formView({ ...o, status: 'partial' })).toBeUndefined();
+    expect(formView({ ...complete, refs: ['e3'] })?.controls).toHaveLength(1);
+    expect(formView({ ...complete, refs: [] })).toBeUndefined();
   });
 
   it('bounds choices, masks card labels and never reveals choices of a sensitive select', () => {

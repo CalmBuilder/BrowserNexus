@@ -73,20 +73,6 @@ function updateRow(entries: DisplayEntry[], messageId: string, row: ToolRow): Di
   });
 }
 
-/** A suggested reply only. Neither page text nor the model can choose what clicking sends. */
-export function requestsFillConfirmation(text: string): boolean {
-  const lines = text.trim().split('\n');
-  const last = lines.pop()?.replace(/[*_`]/g, '').trim() ?? '';
-  if (!lines.some(line => !line.trimStart().startsWith('>') && (line.includes('→') || /\|.+\|/.test(line))))
-    return false;
-  if (!/^(请|請|核对|核對|如|若|确认|確認|等待|回复|回覆|点击|點選|點擊|review|please|if |click|reply)/i.test(last))
-    return false;
-  if (/勿|不要|不可|无需|無需|禁止|暂不|暫不|不能|do not|don't|already/i.test(last)) return false;
-  return /(?:点击|點選|點擊|回复|回覆|click|reply(?: with)?)\s*(?:如|例如)?\s*["'“「【]?(?:确认填写|確認填寫|Confirm fill)(?![a-z])/i.test(
-    last,
-  );
-}
-
 export function reduce(state: PanelState, event: PanelEvent | { type: 'dismiss-fill' }): PanelState {
   switch (event.type) {
     case 'dismiss-fill':
@@ -120,10 +106,7 @@ export function reduce(state: PanelState, event: PanelEvent | { type: 'dismiss-f
       return {
         ...state,
         entries: upsert(state.entries, event.entry),
-        fillPreviewId:
-          event.entry.kind === 'assistant' && !event.entry.tools.length && requestsFillConfirmation(event.entry.text)
-            ? event.entry.id
-            : undefined,
+        fillPreviewId: event.entry.kind === 'assistant' && event.entry.canConfirm ? event.entry.id : undefined,
         streaming: state.streaming?.id === event.entry.id ? null : state.streaming,
       };
     case 'agent_end':

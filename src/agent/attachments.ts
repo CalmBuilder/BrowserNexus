@@ -3,8 +3,8 @@
 // up to a budget scaled to the window; an image after its fixed line. `read_attachment` pages through the rest.
 import { quote, siteOf } from '@src/browser-control';
 import { getBlob } from '@src/store/conversations';
-import { attachmentKind } from '@src/store/attachments';
-import type { MessagePart, StoredBlob } from '@src/store/types';
+import { attachmentKind, attachmentMime, MAX_FILE, validPng } from '@src/store/attachments';
+import type { MessageImage, MessagePart, StoredBlob } from '@src/store/types';
 import { note } from './records';
 import type { AgentTool } from './tools';
 
@@ -24,6 +24,12 @@ async function base64(blob: Blob): Promise<string> {
   let binary = '';
   for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(binary);
+}
+
+async function attachedImage(blob: StoredBlob): Promise<MessageImage | undefined> {
+  const mediaType = attachmentMime(blob.name, blob.mimeType);
+  if (blob.data.size > MAX_FILE || (mediaType === 'image/png' && !(await validPng(blob.data)))) return undefined;
+  return { data: await base64(blob.data), mediaType, note: ATTACHED_IMAGE_LINE, attachmentId: blob.id };
 }
 
 export type Wrap = (text: string, source: { attachment: string }) => string;
@@ -50,7 +56,7 @@ export async function attachmentParts(
     if (p.type !== 'attachment' || p.inlined) continue;
     const blob = await getBlob(p.id);
     if (blob && blob.conversationId === options.conversationId && 'kind' in attachmentKind(blob.name, blob.mimeType)) {
-      files.push(blob);
+      files.push({ ...blob, mimeType: attachmentMime(blob.name, blob.mimeType) });
     }
   }
   // The files and their ids, so the agent can read or upload them.
@@ -68,8 +74,11 @@ export async function attachmentParts(
     const kind = attachmentKind(blob.name, blob.mimeType);
     if (!('kind' in kind)) continue;
     if (kind.kind === 'image') {
-      if (options.vision)
-        out.push({ type: 'image', data: await base64(blob.data), mediaType: blob.mimeType, note: ATTACHED_IMAGE_LINE });
+      if (options.vision) {
+        const image = await attachedImage(blob);
+        if (image) out.push({ type: 'image', ...image });
+        else out.push({ type: 'text', text: note(`Unreadable image ${quote(blob.name, 120)} was not sent.`) });
+      }
       continue;
     }
     const text = await blob.data.text();
@@ -108,18 +117,18 @@ export const READ_ATTACHMENT_TOOL: AgentTool = {
   name: 'read_attachment',
   source: 'agent',
   group: 'files',
-  description:
-    'Read a text file the user attached, from an offset, when its text did not fit in the message or was elided. The id is in the note after the file.',
+  description: 'Read omitted content by attachment id: paged text or a whole PNG (vision only).',
   parameters: {
     type: 'object',
     properties: {
-      id: { type: 'string', description: 'The attachment id' },
-      offset: { type: 'integer', minimum: 0, description: 'Character offset to start at (default 0)' },
+      id: { type: 'string' },
+      format: { type: 'string', enum: ['auto', 'text', 'png'] },
+      offset: { type: 'integer', minimum: 0, description: 'Text start (default 0)' },
       maxChars: {
         type: 'integer',
         minimum: 500,
         maximum: 7000,
-        description: 'At most this many characters (default 6000)',
+        description: 'Text length (default 6000)',
       },
     },
     required: ['id'],
@@ -127,11 +136,11 @@ export const READ_ATTACHMENT_TOOL: AgentTool = {
   },
 };
 
-/** `read_attachment`: a slice of an attached text file of this conversation, inside the boundary. */
+/** `read_attachment`: text inside the boundary, or an image with the same notice as the inline attachment. */
 export async function readAttachment(
   args: Record<string, unknown>,
-  options: { conversationId: string; wrap: Wrap },
-): Promise<{ text: string; isError: boolean }> {
+  options: { conversationId: string; wrap: Wrap; vision?: boolean },
+): Promise<{ text: string; isError: boolean; image?: MessageImage }> {
   const blob: StoredBlob | undefined = typeof args.id === 'string' ? await getBlob(args.id) : undefined;
   if (!blob || blob.conversationId !== options.conversationId) {
     return {
@@ -139,13 +148,24 @@ export async function readAttachment(
       isError: true,
     };
   }
-  const kind = attachmentKind(blob.name, blob.mimeType);
-  if (!('kind' in kind) || kind.kind !== 'text') {
-    return {
-      text: `error INVALID_ARGUMENT (nothing dispatched)\n${quote(blob.name, 120)} is not a text file.`,
-      isError: true,
-    };
+  const invalid = (message: string) => ({
+    text: `error INVALID_ARGUMENT (nothing dispatched)\n${message}`,
+    isError: true,
+  });
+  const { format = 'auto' } = args;
+  if (format !== 'auto' && format !== 'text' && format !== 'png') return invalid('Expected auto, text or png.');
+  const mime = attachmentMime(blob.name, blob.mimeType);
+  if (mime === 'image/png') {
+    if (format === 'text') return invalid('Use png or auto for PNG images.');
+    if (!options.vision) return invalid('Only a vision model can read a PNG.');
+    if (blob.data.size > MAX_FILE) return invalid('PNG exceeds the 25 MiB limit.');
+    const image = await attachedImage(blob);
+    if (!image) return invalid('Invalid or incomplete PNG.');
+    return { text: `read_attachment · ${quote(blob.name, 120)} · PNG (image/png)`, isError: false, image };
   }
+  if (format === 'png') return invalid('This attachment is not a PNG image.');
+  const kind = attachmentKind(blob.name, mime);
+  if (!('kind' in kind) || kind.kind !== 'text') return invalid('Expected a text file or PNG image.');
   const text = await blob.data.text();
   const offset = Math.max(0, Math.min(Number(args.offset ?? 0) || 0, text.length));
   const max = Math.max(500, Math.min(Number(args.maxChars ?? 6_000) || 6_000, 7_000));

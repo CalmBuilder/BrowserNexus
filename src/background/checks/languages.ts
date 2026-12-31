@@ -34,6 +34,12 @@ defineCheck({
       await sleep(600);
       const settingsCN = (await options('read')).body ?? '';
       const panelCN = await panel(fixture.id!, 'read');
+      const cnSettings = (await chrome.storage.local.get('nb.settings'))['nb.settings'] as typeof DEFAULT_SETTINGS;
+      await chrome.storage.local.set({ 'nb.settings': { ...cnSettings, theme: 'dark' } });
+      await sleep(600);
+      const panelImage = await chrome.tabs.captureVisibleTab(view.windowId, { format: 'png' });
+      await chrome.storage.local.set({ 'nb.settings': cnSettings });
+      await sleep(300);
       await options('select', { label: '界面语言', value: 'zh_TW' });
       await sleep(600);
       const settingsTW = (await options('read')).body ?? '';
@@ -52,19 +58,26 @@ defineCheck({
       const system = JSON.stringify(requests.at(-1)?.messages.filter(m => m.role === 'system') ?? []);
       const report = {
         englishFirst: english.includes('General') && english.includes('UI language'),
-        settingsSimplified: settingsCN.includes('通用') && settingsCN.includes('设置'),
-        panelSimplified: panelCN.body.includes('新对话') || panelCN.body.includes('从一张表单开始'),
+        settingsSimplified:
+          settingsCN.includes('通用') && settingsCN.includes('设置') && settingsCN.includes('BrowserNexus'),
+        panelSimplified:
+          panelCN.body.includes('BrowserNexus') &&
+          (panelCN.body.includes('新对话') || panelCN.body.includes('从一张表单开始')),
         settingsTraditional: settingsTW.includes('一般') && settingsTW.includes('設定'),
-        panelTraditional: panelTW.body.includes('從一張表單開始'),
+        panelTraditional: panelTW.body.includes('BrowserNexus') && panelTW.body.includes('從一張表單開始'),
         answerLanguage: system.includes('Answer in Simplified Chinese'),
         promptStaysEnglish: system.includes('## Untrusted content'),
+        brandInPrompt: system.includes('You are BrowserNexus,'),
         chromeStrings:
           chrome.i18n.getMessage('extName') === 'BrowserNexus Form Assistant' &&
           !!chrome.i18n.getMessage('menuAskAboutSelection'),
         image,
+        panelImage,
       };
       if (Object.values(report).includes(false)) {
-        throw new Error(JSON.stringify({ ...report, image: undefined, english: english.slice(0, 400) }));
+        throw new Error(
+          JSON.stringify({ ...report, image: undefined, panelImage: undefined, english: english.slice(0, 400) }),
+        );
       }
       return report;
     } finally {

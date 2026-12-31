@@ -8,6 +8,7 @@ import type {
   Entry,
   EntryOf,
   MessageMeta,
+  MessageImage,
   MessagePart,
   PermissionMode,
   RunRecord,
@@ -108,7 +109,7 @@ export class RunWriter {
     text: string,
     isError: boolean,
     result?: unknown,
-    image?: { data: string; mediaType: string; note: string; thumb?: string },
+    image?: MessageImage,
   ) {
     const parts: MessagePart[] = [{ type: 'tool-result', toolCallId, toolName, text, isError }];
     if (image) parts.push({ type: 'image', ...image });

@@ -1,11 +1,25 @@
 // The agent loop, shaped like pi's runLoop: turns of one model call and its tool batch, with all browser policy in six
 // hooks. The worker owns the run; Chrome is reached through the ports.
+import { REVIEW_TOOLS, REVIEW_NOTE } from './fill-tools';
+import { calculate } from './calculate';
+import { review, materials, ready } from './fill-plan';
+import type { FillPlan, Materials } from './fill-plan';
+import { preview, incomplete } from './fill-execution';
 import { cutText, siteOf } from '@src/browser-control';
 import type { Result, UserStepDetails } from '@src/browser-control';
 import { requestOutputLimit, streamTurn } from '@src/llm';
 import type { ModelMessage, ToolCallRequest, TurnResult } from '@src/llm';
 import { activeBranch, appendEntry, getEntries, newId, putEntry } from '@src/store/conversations';
-import type { Entry, EntryOf, GuardState, MessagePart, PermissionMode, RunStatus, Usage } from '@src/store/types';
+import type {
+  Entry,
+  EntryOf,
+  GuardState,
+  MessageImage,
+  MessagePart,
+  PermissionMode,
+  RunStatus,
+  Usage,
+} from '@src/store/types';
 import { addUsage, ZERO_USAGE } from '@src/store/types';
 import type { AgentEvent, ToolRow } from '@src/ui/protocol';
 import { contextChars, toModelMessages } from './context';
@@ -21,7 +35,7 @@ import { runCompaction, runShorten } from './compaction';
 import { attachmentBytes, attachmentParts, readAttachment } from './attachments';
 import { learnFrom, turnEffort } from './run';
 import type { ResolvedModel } from './run';
-import { allTools, DONE_TOOL, kindOf, PAGE_ACTIONS } from './tools';
+import { allTools, requestsPreviewOnly, DONE_TOOL, kindOf, PAGE_ACTIONS } from './tools';
 import type { AgentTool, ToolKind } from './tools';
 
 /** Every tool result is capped; a cut keeps a boundary's end marker. */
@@ -56,6 +70,7 @@ export interface Request {
 }
 
 export interface LoopOptions {
+  locale?: string;
   conversationId: string;
   runId: string;
   /** When the run began, stored with each reply for the activity block's elapsed time. */
@@ -109,8 +124,8 @@ export interface CallOutcome {
   skipped?: boolean;
   /** `done` ended the run. */
   done?: { outcome: 'success' | 'partial' | 'failed'; summary: string };
-  /** The model's own screenshot, for a vision model. */
-  image?: { data: string; mediaType: string; note: string; thumb?: string };
+  /** A screenshot or an attachment read by a vision model. */
+  image?: MessageImage;
   /** The call met a step that is the user's, and the user was handed it. */
   handover?: boolean;
 }
@@ -166,6 +181,13 @@ export class AgentLoop {
   #usage: Usage = ZERO_USAGE;
   #turns = 0;
   #toolNames: Set<string>;
+  #preparing = false;
+  #plan?: FillPlan;
+  #materials?: Materials;
+  pending?: { id: string; plan: FillPlan };
+  #previewTab?: number;
+  #reminded = false;
+  #invalidPlans = 0;
   /** The address the model last saw for each tab, for the header's "changed" line. */
   #seen = new Map<number, string>();
   /** The input tokens the provider last reported, and the request's characters then. */
@@ -365,7 +387,17 @@ export class AgentLoop {
     const messages = this.transformContext(
       toModelMessages(branch, { vision: this.options.model.profile.vision, unverified: this.#unverified() }),
     );
-    const tools = this.options.tools;
+    const tools = this.options.tools.filter(t => this.#toolNames.has(t.name));
+    if (this.#preparing) {
+      tools.push(...REVIEW_TOOLS);
+      const i = tools.findIndex(t => t.name === 'read_attachment');
+      if (i >= 0)
+        tools[i] = {
+          ...tools[i],
+          description:
+            'Read omitted content by attachment id. Format is automatic. Images already included need no re-read.',
+        };
+    }
     const chars =
       contextChars(messages, this.options.system) +
       JSON.stringify(tools.map(t => [t.name, t.description, t.parameters])).length;
@@ -404,12 +436,34 @@ export class AgentLoop {
     });
   }
 
+  // Narrow the existing dispatch allowlist for the entire preview, including queued follow-ups.
+  // Only a separate run can restore write tools. The model cannot undo this via its own output.
+  async #restrictPreview(text: string, continuing = false): Promise<void> {
+    if (this.#preparing || (!continuing && !requestsPreviewOnly(text))) return;
+    this.#preparing = true;
+    for (const tool of REVIEW_TOOLS) this.#toolNames.add(tool.name);
+    for (const tool of this.options.tools) {
+      if (tool.group !== 'reading' && tool.name !== 'read_attachment' && tool.name !== 'done')
+        this.#toolNames.delete(tool.name);
+    }
+    await this.writer.appNote(REVIEW_NOTE);
+  }
+
   /**
    * The first request of a run: an outline of the active shared tab, if it is an ordinary web page, attached to the
    * user's message inside the boundary; and a note when the context holds refs of an earlier run.
    */
   async firstTurn(): Promise<void> {
     const branch = await activeBranch(this.options.conversationId);
+    const request = branch.findLast(
+      (e): e is EntryOf<'message'> => e.type === 'message' && e.message.role === 'user' && !e.appOwned,
+    );
+    const recent = branch.findLast(e => e.type === 'message' && e.meta?.localReview);
+    if (recent && this.options.layer.form) await this.#restrictPreview('', true);
+    if (request)
+      await this.#restrictPreview(
+        request.message.parts.flatMap(p => (p.type === 'text' && !p.attached ? [p.text] : [])).join('\n'),
+      );
     const earlierResults = branch.some(e => e.type === 'message' && e.message.role === 'tool');
     if (earlierResults) {
       await this.writer.appNote(
@@ -420,9 +474,10 @@ export class AgentLoop {
     const tabs = await this.options.layer.tabs().catch(() => null);
     const active = tabs?.tabs.find(t => t.tabId === tabs.activeTabId);
     if (!active || !/^https?:/i.test(active.url)) return;
+    this.#previewTab = active.tabId;
     const result = await this.options.layer.call(
       'snapshot',
-      { tabId: active.tabId, mode: 'all', window: 'near' },
+      { tabId: active.tabId, mode: 'all', window: this.#preparing ? 'page' : 'near' },
       this.options.signal,
     );
     if (!result.ok) return;
@@ -456,6 +511,19 @@ export class AgentLoop {
     await putEntry(updated);
     // The panel shows the read as the run's first step.
     this.options.emit({ type: 'message_end', entry: userDisplay(updated) });
+    if (this.#preparing) {
+      const fields = this.options.layer.form?.(active.tabId)?.controls;
+      if (fields) {
+        const list = fields
+          .filter(c => !c.states.some(s => s === 'readonly' || s === 'disabled'))
+          .map(c => c.ref + ' ' + c.name)
+          .join('\n');
+        await this.writer.appNote(
+          'Editable field list for prepare_fill. ref may be the exact label or code. Use issues=[] if ready. ' +
+            this.options.layer.wrap(list.slice(0, 6000), { site: siteOf(active.url) }),
+        );
+      }
+    }
   }
 
   /**
@@ -727,6 +795,29 @@ export class AgentLoop {
   async finishTurn(reply: TurnResult, outcomes: CallOutcome[]): Promise<LoopEnd | null> {
     await this.writer.run({ turns: this.#turns, debt: this.#debt, guards: this.guards.state });
     const done = outcomes.find(o => o.done)?.done;
+    if (this.#preparing && this.#invalidPlans >= 3)
+      return {
+        status: 'failed',
+        outcome: 'failed',
+        reason: incomplete(this.options.locale) + ' [PLAN_INVALID]',
+        usage: this.#usage,
+        turns: this.#turns,
+      };
+    if (
+      this.#preparing &&
+      this.options.layer.form &&
+      !this.#plan &&
+      !this.#reminded &&
+      (done || !reply.toolCalls.length) &&
+      !this.hasSteering() &&
+      this.#turns < this.options.turnCap
+    ) {
+      this.#reminded = true;
+      await this.writer.appNote(
+        'The last reply created no review. Call prepare_fill now. If unsafe or missing any required evidence use fields:[] and explain in issues. Never write.',
+      );
+      return null;
+    }
     if (done) {
       const status: RunStatus = done.outcome === 'failed' ? 'failed' : 'done';
       return { status, outcome: done.outcome, summary: done.summary, usage: this.#usage, turns: this.#turns };
@@ -792,6 +883,30 @@ export class AgentLoop {
     emit({ type: 'agent_start', runId: this.options.runId });
     try {
       await this.firstTurn();
+      const page =
+        this.#preparing && this.#previewTab !== undefined ? this.options.layer.form?.(this.#previewTab) : undefined;
+      if (page) {
+        try {
+          this.#materials = await materials(this.options.conversationId, this.options.model.profile.vision);
+        } catch {
+          return this.#end({
+            status: 'failed',
+            outcome: 'failed',
+            reason: incomplete(this.options.locale) + ' [MATERIALS]',
+          });
+        }
+        // Duplicate input is known locally. Don't send it to the provider or ask it to resolve a byte match.
+        if (this.#materials.duplicate) {
+          const blocked = review({ fields: [], issues: [] }, page, this.#materials);
+          const summary = preview(blocked, this.options.locale);
+          const entry = await this.writer.message(
+            { role: 'assistant', parts: [{ type: 'text', text: summary }] },
+            { meta: { localReview: true } },
+          );
+          emit({ type: 'message_end', entry: assistantDisplay(entry) });
+          return this.#end({ status: 'done', outcome: 'partial', summary });
+        }
+      }
       for (;;) {
         if (signal.aborted) return this.#end({ status: 'stopped' });
         await this.#deliverSteering();
@@ -835,11 +950,24 @@ export class AgentLoop {
         }
         if (reply.error) {
           const { message, ...providerError } = reply.error;
-          return this.#end({ status: 'failed', outcome: 'failed', reason: message, cause: 'provider', providerError });
+          return this.#end({
+            status: 'failed',
+            outcome: 'failed',
+            reason: this.#preparing
+              ? incomplete(this.options.locale) + ' [MODEL_RESPONSE ' + (providerError.status ?? 'stream') + ']'
+              : message,
+            cause: 'provider',
+            providerError,
+          });
         }
         // A reply that spent its whole allowance reasoning ends the turn as an error, not a silent success.
-        if (reply.finish === 'length' && !reply.text && !reply.toolCalls.length) {
-          return this.#end({ status: 'failed', outcome: 'failed', reason: CUT_BEFORE_ANYTHING, cause: 'cut' });
+        if (reply.finish === 'length' && (this.#preparing || (!reply.text && !reply.toolCalls.length))) {
+          return this.#end({
+            status: 'failed',
+            outcome: 'failed',
+            reason: this.#preparing ? incomplete(this.options.locale) + ' [OUTPUT_LIMIT]' : CUT_BEFORE_ANYTHING,
+            cause: 'cut',
+          });
         }
         this.#overflowStage = 0;
         const outcomes = await this.#runBatch(reply);
@@ -847,12 +975,24 @@ export class AgentLoop {
         const end = await this.finishTurn(reply, outcomes);
         if (end) {
           // done's summary is the answer the user reads, written as the agent's message.
-          if (end.summary) {
-            const entry = await this.writer.message({
-              role: 'assistant',
-              parts: [{ type: 'text', text: end.summary }],
+          if (this.#preparing && !this.#plan && this.options.layer.form && end.status === 'done') {
+            return this.#end({
+              status: 'failed',
+              outcome: 'failed',
+              reason: incomplete(this.options.locale) + ' [NO_PLAN]',
             });
-            emit({ type: 'message_end', entry: assistantDisplay(entry) });
+          }
+          if (end.summary) {
+            const entry = await this.writer.message(
+              {
+                role: 'assistant',
+                parts: [{ type: 'text', text: end.summary }],
+              },
+              this.#plan ? { meta: { localReview: true } } : {},
+            );
+            if (this.#plan && ready(this.#plan) && !this.hasSteering() && !signal.aborted)
+              this.pending = { id: entry.id, plan: this.#plan };
+            emit({ type: 'message_end', entry: { ...assistantDisplay(entry), canConfirm: !!this.pending } });
           }
           return this.#end(end);
         }
@@ -869,7 +1009,9 @@ export class AgentLoop {
   async #deliverSteering(): Promise<void> {
     const texts = this.options.takeSteering?.() ?? [];
     for (const text of texts) {
+      this.#materials = undefined;
       const entry = await this.writer.userMessage(text);
+      await this.#restrictPreview(text);
       this.options.emit({ type: 'message_end', entry: { kind: 'user', id: entry.id, text, at: entry.at } });
     }
   }
@@ -1015,7 +1157,9 @@ export class AgentLoop {
       return outcomes;
     }
     // A control call ends a reply: what follows it is skipped.
-    const controlAt = calls.findIndex(c => c.toolName === 'done' || c.toolName === 'ask_user');
+    const controlAt = calls.findIndex(
+      c => c.toolName === 'prepare_fill' || c.toolName === 'done' || c.toolName === 'ask_user',
+    );
     const runnable = controlAt >= 0 ? calls.slice(0, controlAt + 1) : calls;
     let removed = new Set<string>();
     let i = 0;
@@ -1083,7 +1227,53 @@ export class AgentLoop {
     // The intent record is on disk before anything is dispatched.
     await this.writer.intent(call.toolCallId, call.toolName, args);
     let outcome: CallOutcome;
-    if (call.toolName === 'done') {
+    if (call.toolName === 'calculate') {
+      try {
+        outcome = { call, kind, text: calculate(args.expression as string, args.places as number), isError: false };
+      } catch {
+        outcome = {
+          call,
+          kind,
+          text: 'Invalid calculation. Check units, syntax, limits or division by zero.',
+          isError: true,
+        };
+      }
+    } else if (call.toolName === 'prepare_fill') {
+      const page = this.#previewTab !== undefined ? this.options.layer.form?.(this.#previewTab) : undefined;
+      try {
+        if (!page || this.hasSteering()) throw Error('Take a complete snapshot with window page before review.');
+        this.#plan = review(
+          args,
+          page,
+          this.#materials ?? (await materials(this.options.conversationId, this.options.model.profile.vision)),
+        );
+        outcome = {
+          call,
+          kind,
+          text: 'Review prepared locally. No writes.',
+          isError: false,
+          done: {
+            outcome: ready(this.#plan) ? 'success' : 'partial',
+            summary: preview(this.#plan, this.options.locale),
+          },
+        };
+      } catch (e) {
+        this.#invalidPlans++;
+        const reason =
+          e instanceof Error && e.name === 'Error'
+            ? e.message.slice(0, 140)
+            : 'Invalid plan schema. Check field strings, status, source, evidence and issues.';
+        outcome = {
+          call,
+          kind,
+          text:
+            'No review created. ' +
+            this.options.layer.wrap(reason, { attachment: 'review' }) +
+            ' Correct the plan or return issues. Never guess.',
+          isError: true,
+        };
+      }
+    } else if (call.toolName === 'done') {
       outcome = await this.#judgeDone(call, kind, args);
     } else if (call.toolName === 'upload') {
       // The model names attached files by id; the wrapper turns them into bytes for the layer.
@@ -1100,11 +1290,12 @@ export class AgentLoop {
         outcome = { call, kind, text: result.text, isError: !result.ok, result };
       }
     } else if (call.toolName === 'read_attachment') {
-      const r = await readAttachment(args, {
+      const r = await readAttachment(this.#preparing ? { ...args, format: 'auto' } : args, {
         conversationId: this.options.conversationId,
+        vision: this.options.model.profile.vision,
         wrap: (text, source) => this.options.layer.wrap(text, source),
       });
-      outcome = { call, kind, text: r.text, isError: r.isError };
+      outcome = { call, kind, ...r };
     } else if (this.options.tools.find(t => t.name === call.toolName)?.source === 'agent') {
       const r = this.options.agentTool
         ? await this.options.agentTool(call, signal)

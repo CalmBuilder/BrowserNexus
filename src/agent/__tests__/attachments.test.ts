@@ -1,8 +1,9 @@
 import 'fake-indexeddb/auto';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
 import { ScriptedModel, resolveProfile } from '@src/llm';
 import { activeBranch, appendEntry, createConversation, putBlob } from '@src/store/conversations';
+import { MAX_FILE } from '@src/store/attachments';
 import { closeDb } from '@src/store/db';
 import type { MessagePart } from '@src/store/types';
 import { ATTACHED_IMAGE_LINE, attachmentKind, attachmentParts, inlineBudget, readAttachment } from '../attachments';
@@ -10,7 +11,13 @@ import { AgentLoop } from '../loop';
 import { toolsForRun } from '../tools';
 import { FakeHost, FakeLayer } from '../testing/fake-layer';
 
+const png = 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR4nGO4YGCAFTEMLQkA2ntMAeuWKpoAAAAASUVORK5CYII=';
+const pngBytes = () => Uint8Array.from(atob(png), c => c.charCodeAt(0));
+// Node has no image decoder. The panel-png check exercises the browser's real decoder.
+const stubDecoder = () => vi.stubGlobal('createImageBitmap', async () => ({ close() {} }));
+
 afterEach(async () => {
+  vi.unstubAllGlobals();
   await closeDb();
   globalThis.indexedDB = new IDBFactory();
 });
@@ -74,10 +81,11 @@ describe('inlining at the start of a run', () => {
 
   it('sends an image after its fixed line to a vision model, and nothing to another', async () => {
     const c = await createConversation({ mode: 'ask' });
-    const img = await file(c.id, 'shot.png', 'image/png', new Uint8Array([137, 80, 78, 71]));
+    stubDecoder();
+    const img = await file(c.id, 'shot.png', 'image/png', pngBytes());
     const seen = await attachmentParts([img], { conversationId: c.id, wrap, contextWindow: 128_000, vision: true });
     expect(seen.filter(p => p.type === 'image')).toEqual([
-      { type: 'image', data: 'iVBORw==', mediaType: 'image/png', note: ATTACHED_IMAGE_LINE },
+      { type: 'image', data: png, mediaType: 'image/png', note: ATTACHED_IMAGE_LINE, attachmentId: img.id },
     ]);
     const blind = await attachmentParts([img], { conversationId: c.id, wrap, contextWindow: 128_000, vision: false });
     expect(blind.filter(p => p.type === 'image')).toEqual([]);
@@ -93,6 +101,60 @@ describe('inlining at the start of a run', () => {
 });
 
 describe('read_attachment', () => {
+  it.each(['', 'application/octet-stream', 'Image/PNG; charset=binary'])(
+    'reads a PNG with type "%s" by id, with no paging',
+    async mime => {
+      stubDecoder();
+      const f = await file('c', 'sample.PNG', mime, pngBytes());
+      const options = { conversationId: 'c', wrap, vision: true };
+      for (const format of [undefined, 'auto', 'png']) {
+        const r = await readAttachment({ id: f.id, format, offset: 42, maxChars: 500 }, options);
+        expect(r.isError).toBe(false);
+        expect(r.image).toEqual({ data: png, mediaType: 'image/png', note: ATTACHED_IMAGE_LINE, attachmentId: f.id });
+        expect(r.text).not.toContain(png);
+      }
+      for (const format of ['text', 'pdf', null])
+        expect((await readAttachment({ id: f.id, format }, options)).isError).toBe(true);
+      expect((await readAttachment({ id: f.id }, { ...options, vision: false })).text).toMatch(
+        /^error INVALID_ARGUMENT/,
+      );
+      expect((await readAttachment({ id: f.id }, { ...options, conversationId: 'other' })).text).toMatch(
+        /^error NOT_FOUND/,
+      );
+    },
+  );
+
+  it('rejects broken and oversized PNG data on both paths, before decoding', async () => {
+    const decode = vi.fn();
+    vi.stubGlobal('createImageBitmap', decode);
+    const incorrect = pngBytes();
+    incorrect[0] = 0;
+    const options = { conversationId: 'c', wrap, vision: true, contextWindow: 16_384 };
+    for (const content of [incorrect, pngBytes().slice(0, -1), pngBytes().slice(0, 8), new Uint8Array(MAX_FILE + 1)]) {
+      const f = await file('c', 'broken.png', 'image/png', content);
+      const r = await readAttachment({ id: f.id }, options);
+      expect(r.isError).toBe(true);
+      expect(r.image).toBeUndefined();
+      expect(r.text).toContain(content.length > MAX_FILE ? '25 MiB' : 'Invalid or incomplete');
+      expect((await attachmentParts([f], options)).some(p => p.type === 'image')).toBe(false);
+    }
+    expect(decode).not.toHaveBeenCalled();
+  });
+
+  it('does not treat a known non-PNG type as PNG or convert text files to images', async () => {
+    const f = await file('c', 'data.png', 'text/plain', 'a'.repeat(8000));
+    const options = { conversationId: 'c', wrap, vision: true };
+    expect((await readAttachment({ id: f.id, format: 'png' }, options)).isError).toBe(true);
+    for (const [maxChars, end] of [
+      [undefined, 6000],
+      [1, 500],
+      [8000, 7000],
+    ]) {
+      const r = await readAttachment({ id: f.id, format: 'text', maxChars }, options);
+      expect(r.text).toContain('characters 0 to ' + end + ' of 8000');
+    }
+  });
+
   it('pages through a text file inside the boundary, and refuses another conversation’s file or an image', async () => {
     const c = await createConversation({ mode: 'ask' });
     const f = await file(c.id, 'log.txt', 'text/plain', 'abcdefghij'.repeat(1_000));

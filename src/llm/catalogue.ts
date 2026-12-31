@@ -247,6 +247,15 @@ export function atLeast(version: string, since: string): boolean {
   return a !== c ? a > c : b >= d;
 }
 
+/** On this gateway older probes and the model list can both deny vision for this exact model. */
+export function isTokenPlanQwenVision(spec: { kind: ProviderKind; modelName: string; baseUrl?: string }): boolean {
+  return (
+    spec.kind === 'openai-compatible' &&
+    spec.modelName.toLowerCase() === 'qwen4-35b-a3b' &&
+    spec.baseUrl?.replace(/\/$/, '') === 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1'
+  );
+}
+
 /**
  * Whether a provider is a cloud endpoint: every kind but Ollama and LM Studio, and the OpenAI-compatible card only at a
  * public host, not at localhost, a private network address or a `.local` name.

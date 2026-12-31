@@ -9,6 +9,8 @@ export type * from './core/ports';
 export { Controller, Session } from './core/controller';
 export type { AuditEntry, ControllerHost, SessionConfig } from './core/controller';
 export { TabLocks } from './core/lock';
+export { formView } from './core/perception/form';
+export type { FormView, FormControl } from './core/perception/form';
 export { applyDiff } from './core/perception/diff';
 export { classify, enterSubmits } from './core/interaction/classify';
 export type { ConfirmPolicy } from './core/interaction/gate';

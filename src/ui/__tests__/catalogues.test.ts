@@ -1,6 +1,7 @@
 // The catalogue check: every catalogue has every English key, with the same placeholders, and no key English lacks. A
 // key left in English is reported unless it is on the list of strings that read the same in every language (commands,
 // product names, placeholders alone).
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import en from '../locales/en.json';
 import zhCN from '../locales/zh_CN.json';
@@ -25,6 +26,19 @@ export function untranslated(catalogue: Record<string, string>): {
 }
 
 describe('UI catalogues', () => {
+  it('keeps the Chrome name and the visible brand in sync in all supported languages', () => {
+    for (const [language, ui] of Object.entries({ en, zh_CN: zhCN, zh_TW: zhTW })) {
+      const manifest = JSON.parse(
+        readFileSync(new URL(`../../../public/_locales/${language}/messages.json`, import.meta.url), 'utf8'),
+      );
+      expect(manifest.extName.message).toMatch(/^BrowserNexus /);
+      expect(manifest.actionTitle.message).toContain('BrowserNexus');
+      expect(ui['welcome.intro']).toContain('BrowserNexus');
+      expect(ui['welcome.pin.title']).toContain('BrowserNexus');
+      expect(ui['notice.stopped']).toContain('BrowserNexus');
+    }
+  });
+
   for (const [language, catalogue] of Object.entries(catalogues)) {
     it(`${language} has every key, translated, and nothing else`, () => {
       expect(untranslated(catalogue)).toEqual({ missing: [], extra: [], same: [] });

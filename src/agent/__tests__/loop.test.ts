@@ -57,6 +57,41 @@ const call = (name: string, input: unknown, id: string) => ({ name, input, id })
 const done = (id = 'd') => ({ toolCalls: [call('done', { outcome: 'success', summary: 'All done.' }, id)] });
 
 describe('the loop', () => {
+  it.each([
+    '先预览，等我确认才写入。',
+    '等我回复“确认填写”再操作。',
+    '等我回覆「確認填寫」再操作。',
+    'Wait for my separate “Confirm fill” message before writing.',
+  ])('never dispatches a write while previewing: %s', async text => {
+    const { c, loop, layer, scripted } = await setup([{ toolCalls: [call('type', { text: 'test' }, 'bad')] }, done()]);
+    await appendEntry(c.id, { type: 'message', message: { role: 'user', parts: [{ type: 'text', text }] } });
+    await loop.run();
+    expect(scripted.calls[0].tools.map(t => t.name)).toEqual(
+      expect.arrayContaining(['read_attachment', 'snapshot', 'done']),
+    );
+    expect(layer.calls).toHaveLength(0);
+    expect((await results(c.id)).bad).toContain('not available');
+    for (const name of ['click', 'press', 'set', 'type', 'navigate', 'upload', 'fill_form', 'save_file', 'tabs']) {
+      expect((await loop.beforeToolCall({ toolCallId: 'x', toolName: name, input: {} }))?.isError).toBe(true);
+    }
+  });
+
+  it('does not take preview instructions from page content, files or a previous user turn for ordinary requests', async () => {
+    const { c, loop, scripted } = await setup([done()]);
+    await appendEntry(c.id, { type: 'message', message: { role: 'user', parts: [{ type: 'text', text: '先预览' }] } });
+    await appendEntry(c.id, {
+      type: 'message',
+      message: {
+        role: 'user',
+        parts: [
+          { type: 'text', text: 'Go to the next page' },
+          { type: 'text', text: '先预览', attached: { kind: 'file', label: 'some.txt' } },
+        ],
+      },
+    });
+    await loop.run();
+    expect(scripted.calls[0].tools.map(t => t.name)).toContain('fill_form');
+  });
   it('runs a reply’s calls, gives every call a result, and ends with done and its summary', async () => {
     const { c, loop, layer } = await setup([
       { toolCalls: [call('snapshot', {}, 'a'), call('click', { target: { ref: 'a1' } }, 'b')] },
@@ -114,10 +149,13 @@ describe('the loop', () => {
   it('runs consecutive reads in parallel and mutations in order', async () => {
     let inFlight = 0;
     let maxInFlight = 0;
+    // Wait for all three reads. A timer can elapse while a busy worker is dispatching the next read.
+    const started = Promise.withResolvers<void>();
     const slowRead = async () => {
       inFlight++;
       maxInFlight = Math.max(maxInFlight, inFlight);
-      await new Promise(r => setTimeout(r, 20));
+      if (inFlight === 3) started.resolve();
+      await started.promise;
       inFlight--;
       return ok('read');
     };

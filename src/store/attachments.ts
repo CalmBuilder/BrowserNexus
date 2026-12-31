@@ -27,11 +27,37 @@ const DOCUMENT_EXTENSIONS = /\.(pdf|docx?|xlsx?|pptx?|odt|ods|odp|rtf|pages|numb
 
 export type AttachmentKind = 'image' | 'text';
 
+/** Some file pickers omit the type. Only use the name as a fallback when the type is unknown. */
+export function attachmentMime(name: string, mimeType = ''): string {
+  const type = mimeType.split(';', 1)[0].trim().toLowerCase();
+  return (!type || type === 'application/octet-stream') && /\.png$/i.test(name) ? 'image/png' : type;
+}
+
+const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
+const PNG_END = [0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130];
+
+/** Check the bytes before encoding. The browser decoder catches broken image data between the two markers. */
+export async function validPng(data: Blob): Promise<boolean> {
+  if (data.size < 57 || data.size > MAX_FILE) return false;
+  try {
+    const header = new Uint8Array(await data.slice(0, PNG_SIGNATURE.length).arrayBuffer());
+    if (!PNG_SIGNATURE.every((byte, i) => header[i] === byte)) return false;
+    const end = new Uint8Array(await data.slice(-PNG_END.length).arrayBuffer());
+    if (!PNG_END.every((byte, i) => end[i] === byte)) return false;
+    const bitmap = await createImageBitmap(data, { resizeWidth: 1, resizeHeight: 1 });
+    bitmap.close();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** What a file is, or why it cannot be attached. */
 export function attachmentKind(
   name: string,
   mimeType: string,
 ): { kind: AttachmentKind } | { refused: string; reason: 'document' | 'type' } {
+  mimeType = attachmentMime(name, mimeType);
   if (IMAGE_TYPES.has(mimeType)) return { kind: 'image' };
   if (
     DOCUMENT_EXTENSIONS.test(name) ||

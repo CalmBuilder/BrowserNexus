@@ -169,6 +169,7 @@ export function Composer({
   notice,
   onShareTab,
   sharedTabs = [],
+  loadingFiles = false,
   files = [],
   onAttach,
   onScreenshot,
@@ -202,6 +203,7 @@ export function Composer({
   onShareTab?: (tab: { tabId: number; title: string }) => void;
   sharedTabs?: number[];
   /** Files attached to the next message: from +, drop or paste. */
+  loadingFiles?: boolean;
   files?: PendingFile[];
   onAttach?: (files: File[]) => void;
   /** "Screenshot of this tab" in the + menu. */
@@ -388,6 +390,7 @@ export function Composer({
   }, [text]);
 
   const send = () => {
+    if (loadingFiles) return;
     const value = text.trim();
     if ((!value && !((files.length || quotes.length) && !active)) || !model) return;
     onSend(value);
@@ -655,7 +658,7 @@ export function Composer({
           ) : (
             <button
               type="button"
-              disabled={(!text.trim() && !files.length && !quotes.length) || !model}
+              disabled={loadingFiles || (!text.trim() && !files.length && !quotes.length) || !model}
               aria-label={t('composer.send')}
               title={t('composer.send')}
               className="flex size-7 shrink-0 items-center justify-center rounded-full bg-nb-accent text-white shadow-sm transition-colors hover:bg-nb-accent-strong disabled:opacity-40 disabled:shadow-none disabled:hover:bg-nb-accent"
